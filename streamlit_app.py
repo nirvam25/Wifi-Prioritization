@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
@@ -70,10 +70,49 @@ def _starlink_basis(row: pd.Series) -> str:
     return "; ".join(reasons[:5])
 
 
-def build_starlink_recommendations(scored_df: pd.DataFrame) -> pd.DataFrame:
+def _fiber_basis(row: pd.Series) -> str:
+    reasons: list[str] = []
+
+    wired_isp = str(row.get("wired_isp_availability", "")).strip()
+    if wired_isp == "Fiber available":
+        reasons.append("Fiber feasible in area")
+    elif wired_isp == "DSL available":
+        reasons.append("Wired ISP path available")
+
+    if str(row.get("isp_subscribed", "")).strip() == "No":
+        reasons.append("Not subscribed")
+
+    stability = str(row.get("connection_stability", "")).strip()
+    if stability in {"Unstable", "Very slow"}:
+        reasons.append(stability)
+
+    speed = pd.to_numeric(row.get("average_speed_mbps"), errors="coerce")
+    if pd.notna(speed) and 0 < speed < 10:
+        reasons.append(f"{speed:.0f} Mbps")
+
+    enrollment = pd.to_numeric(row.get("total_enrollment"), errors="coerce")
+    if pd.notna(enrollment) and enrollment > 0:
+        reasons.append(f"{int(enrollment):,} learners")
+
+    disruption = str(row.get("academic_disruption", "")).strip()
+    if disruption == "Frequently":
+        reasons.append("Frequent disruption")
+    elif disruption == "Occasionally":
+        reasons.append("Occasional disruption")
+
+    if not reasons:
+        return "Scored for Fiber based on overall site conditions"
+    return "; ".join(reasons[:5])
+
+
+def build_priority_recommendations(scored_df: pd.DataFrame, technology: str) -> pd.DataFrame:
+    technology_key = technology.lower()
+    eligible_column = f"{technology_key}_eligible"
+    score_column = f"{technology_key}_score"
+
     recommendations = scored_df[
-        scored_df["starlink_eligible"]
-        & (scored_df["deployment_recommendation"] == "Starlink")
+        scored_df[eligible_column]
+        & (scored_df["deployment_recommendation"] == technology)
     ].copy()
 
     if recommendations.empty:
@@ -85,40 +124,144 @@ def build_starlink_recommendations(scored_df: pd.DataFrame) -> pd.DataFrame:
     recommendations["distance_numeric"] = _numeric_series(
         recommendations, "distance_from_municipal_proper_km"
     )
-    recommendations = recommendations.sort_values(
-        ["starlink_score", "total_enrollment_numeric", "distance_numeric", "school_name"],
-        ascending=[False, False, False, True],
-    ).reset_index(drop=True)
+    recommendations["speed_numeric"] = _numeric_series(
+        recommendations, "average_speed_mbps"
+    )
+
+    if technology == "Starlink":
+        sort_columns = [score_column, "total_enrollment_numeric", "distance_numeric", "school_name"]
+        sort_order = [False, False, False, True]
+        recommendations["recommendation_basis"] = recommendations.apply(_starlink_basis, axis=1)
+    else:
+        sort_columns = [score_column, "total_enrollment_numeric", "speed_numeric", "school_name"]
+        sort_order = [False, False, True, True]
+        recommendations["recommendation_basis"] = recommendations.apply(_fiber_basis, axis=1)
+
+    recommendations = recommendations.sort_values(sort_columns, ascending=sort_order).reset_index(
+        drop=True
+    )
     recommendations.insert(0, "recommendation_rank", recommendations.index + 1)
-    recommendations["recommendation_basis"] = recommendations.apply(_starlink_basis, axis=1)
     return recommendations
 
 
-def build_excluded_schools(scored_df: pd.DataFrame) -> pd.DataFrame:
+def build_excluded_schools(scored_df: pd.DataFrame, technology: str) -> pd.DataFrame:
+    technology_key = technology.lower()
+    eligible_column = f"{technology_key}_eligible"
+
     excluded = scored_df[
-        (~scored_df["starlink_eligible"])
-        | (scored_df["deployment_recommendation"] != "Starlink")
+        (~scored_df[eligible_column])
+        | (scored_df["deployment_recommendation"] != technology)
     ].copy()
     if excluded.empty:
         return excluded
 
     excluded["exclusion_reason"] = excluded.apply(
         lambda row: row["recommendation_reason"]
-        if row["deployment_recommendation"] != "Starlink"
+        if row["deployment_recommendation"] != technology
         else "Not eligible for deployment because power or installation readiness is incomplete",
         axis=1,
     )
     return excluded.sort_values(["deployment_recommendation", "school_name"])
 
 
-st.title("DICT Starlink Prioritization Interface")
+def display_columns_for(technology: str) -> list[str]:
+    if technology == "Starlink":
+        return [
+            "recommendation_rank",
+            "school_name",
+            "school_id",
+            "municipality",
+            "barangay",
+            "total_enrollment",
+            "starlink_score",
+            "starlink_priority_band",
+            "wired_isp_availability",
+            "mobile_signal_strength",
+            "location_classification",
+            "distance_from_municipal_proper_km",
+            "academic_disruption",
+            "recommendation_basis",
+        ]
+
+    return [
+        "recommendation_rank",
+        "school_name",
+        "school_id",
+        "municipality",
+        "barangay",
+        "total_enrollment",
+        "fiber_score",
+        "fiber_priority_band",
+        "wired_isp_availability",
+        "isp_subscribed",
+        "connection_stability",
+        "average_speed_mbps",
+        "academic_disruption",
+        "recommendation_basis",
+    ]
+
+
+def export_columns_for(technology: str) -> list[str]:
+    if technology == "Starlink":
+        return [
+            "recommendation_rank",
+            "school_name",
+            "school_id",
+            "municipality",
+            "barangay",
+            "school_level",
+            "total_enrollment",
+            "starlink_score",
+            "starlink_priority_band",
+            "wired_isp_availability",
+            "mobile_signal_strength",
+            "mobile_data_reliance",
+            "location_classification",
+            "distance_from_municipal_proper_km",
+            "site_accessibility",
+            "electricity_status",
+            "secured_installation_area",
+            "academic_disruption",
+            "recommendation_basis",
+            "starlink_score_details",
+            "recommendation_reason",
+        ]
+
+    return [
+        "recommendation_rank",
+        "school_name",
+        "school_id",
+        "municipality",
+        "barangay",
+        "school_level",
+        "total_enrollment",
+        "fiber_score",
+        "fiber_priority_band",
+        "wired_isp_availability",
+        "isp_subscribed",
+        "connection_stability",
+        "average_speed_mbps",
+        "mobile_data_reliance",
+        "location_classification",
+        "distance_from_municipal_proper_km",
+        "site_accessibility",
+        "electricity_status",
+        "secured_installation_area",
+        "academic_disruption",
+        "recommendation_basis",
+        "fiber_score_details",
+        "recommendation_reason",
+    ]
+
+
+st.title("DICT Connectivity Prioritization Interface")
 st.write(
-    "Upload your Google Form CSV and generate a ranked recommendation list for schools that "
-    "should be prioritized for Starlink device provision."
+    "Upload your Google Form CSV and switch between Starlink and Fiber prioritization using the "
+    "same scored dataset."
 )
 st.caption(
-    "The ranking uses the scoring logic we created earlier: separate ISP and mobile data inputs, "
-    "higher weight for larger student populations, and readiness checks for deployment."
+    "The ranking uses the same scoring logic for both deployment tracks: separate ISP and mobile "
+    "data inputs, higher weight for larger student populations, and readiness checks for deployment."
 )
 
 with st.expander("Survey purpose and disclaimer", expanded=False):
@@ -133,15 +276,15 @@ with st.expander("Survey purpose and disclaimer", expanded=False):
         "initiatives and will be handled with appropriate confidentiality."
     )
 
-tab_starlink, tab_form, tab_reference = st.tabs(
-    ["Upload and Rank Starlink", "Assessment Form", "Questionnaire and Scoring"]
+tab_prioritization, tab_form, tab_reference = st.tabs(
+    ["Upload and Rank Priorities", "Assessment Form", "Questionnaire and Scoring"]
 )
 
-with tab_starlink:
+with tab_prioritization:
     st.subheader("Upload Google Form CSV")
     st.write(
-        "Use this tab for your existing survey data. The app will score each school, keep only "
-        "the schools recommended for Starlink, and generate a ranked priority list."
+        "Use this tab for your existing survey data. Upload once, then toggle between the "
+        "Starlink and Fiber recommendation views."
     )
 
     template_csv = blank_template_dataframe().to_csv(index=False).encode("utf-8")
@@ -152,7 +295,7 @@ with tab_starlink:
         mime="text/csv",
     )
 
-    uploaded_file = st.file_uploader("Upload survey CSV", type=["csv"], key="starlink_csv")
+    uploaded_file = st.file_uploader("Upload survey CSV", type=["csv"], key="priority_csv")
 
     analysis_df = None
     source_label = ""
@@ -164,8 +307,14 @@ with tab_starlink:
         source_label = "current session responses"
 
     if analysis_df is None:
-        st.info("Upload a CSV file to generate the Starlink recommendation list.")
+        st.info("Upload a CSV file to generate the Starlink or Fiber recommendation list.")
     else:
+        prioritization_mode = st.radio(
+            "Prioritization mode",
+            ["Starlink", "Fiber"],
+            horizontal=True,
+        )
+
         try:
             scored_df = score_dataframe(analysis_df)
         except ValueError as error:
@@ -173,33 +322,42 @@ with tab_starlink:
             st.write("Expected questionnaire fields:")
             st.dataframe(questionnaire_dataframe(), use_container_width=True, hide_index=True)
         else:
-            starlink_df = build_starlink_recommendations(scored_df)
-            excluded_df = build_excluded_schools(scored_df)
+            technology_key = prioritization_mode.lower()
+            score_column = f"{technology_key}_score"
+            band_column = f"{technology_key}_priority_band"
 
-            st.success(f"Loaded {len(scored_df)} schools from {source_label}.")
+            recommendation_df = build_priority_recommendations(scored_df, prioritization_mode)
+            excluded_df = build_excluded_schools(scored_df, prioritization_mode)
+
+            st.success(
+                f"Loaded {len(scored_df)} schools from {source_label}. Showing {prioritization_mode} prioritization."
+            )
 
             metric_col1, metric_col2, metric_col3, metric_col4 = st.columns(4)
             metric_col1.metric("Schools scored", len(scored_df))
-            metric_col2.metric("Recommended for Starlink", len(starlink_df))
+            metric_col2.metric(f"Recommended for {prioritization_mode}", len(recommendation_df))
             metric_col3.metric(
-                "High-priority Starlink",
-                int((starlink_df["starlink_priority_band"] == "High").sum()) if not starlink_df.empty else 0,
+                f"High-priority {prioritization_mode}",
+                int((recommendation_df[band_column] == "High").sum()) if not recommendation_df.empty else 0,
             )
             metric_col4.metric(
                 "Learners covered",
-                f"{int(_numeric_series(starlink_df, 'total_enrollment').sum()):,}" if not starlink_df.empty else "0",
+                f"{int(_numeric_series(recommendation_df, 'total_enrollment').sum()):,}" if not recommendation_df.empty else "0",
             )
 
-            if starlink_df.empty:
+            if recommendation_df.empty:
                 st.warning(
-                    "No schools were recommended for Starlink from this dataset under the current "
-                    "scoring and readiness rules."
+                    f"No schools were recommended for {prioritization_mode} from this dataset under the current scoring and readiness rules."
                 )
             else:
                 filter_col1, filter_col2, filter_col3 = st.columns(3)
                 with filter_col1:
                     municipality_options = sorted(
-                        [value for value in starlink_df["municipality"].dropna().unique() if str(value).strip()]
+                        [
+                            value
+                            for value in recommendation_df["municipality"].dropna().unique()
+                            if str(value).strip()
+                        ]
                     )
                     selected_municipalities = st.multiselect(
                         "Filter by municipality",
@@ -216,100 +374,56 @@ with tab_starlink:
                     top_n = st.slider(
                         "Show top schools",
                         min_value=5,
-                        max_value=max(5, min(len(starlink_df), 100)),
-                        value=min(20, max(5, len(starlink_df))),
+                        max_value=max(5, min(len(recommendation_df), 100)),
+                        value=min(20, max(5, len(recommendation_df))),
                     )
 
-                filtered_starlink_df = starlink_df.copy()
+                filtered_df = recommendation_df.copy()
                 if selected_municipalities:
-                    filtered_starlink_df = filtered_starlink_df[
-                        filtered_starlink_df["municipality"].isin(selected_municipalities)
-                    ]
+                    filtered_df = filtered_df[filtered_df["municipality"].isin(selected_municipalities)]
                 if selected_bands:
-                    filtered_starlink_df = filtered_starlink_df[
-                        filtered_starlink_df["starlink_priority_band"].isin(selected_bands)
-                    ]
+                    filtered_df = filtered_df[filtered_df[band_column].isin(selected_bands)]
 
-                display_df = filtered_starlink_df.head(top_n).copy()
+                display_df = filtered_df.head(top_n).copy()
 
-                st.markdown("### Starlink priority recommendation list")
+                st.markdown(f"### {prioritization_mode} priority recommendation list")
                 st.dataframe(
-                    display_df[
-                        [
-                            "recommendation_rank",
-                            "school_name",
-                            "school_id",
-                            "municipality",
-                            "barangay",
-                            "total_enrollment",
-                            "starlink_score",
-                            "starlink_priority_band",
-                            "wired_isp_availability",
-                            "mobile_signal_strength",
-                            "location_classification",
-                            "distance_from_municipal_proper_km",
-                            "academic_disruption",
-                            "recommendation_basis",
-                        ]
-                    ],
+                    display_df[display_columns_for(prioritization_mode)],
                     use_container_width=True,
                     hide_index=True,
                 )
 
                 if not display_df.empty:
-                    chart_df = display_df.set_index("school_name")[["starlink_score"]]
-                    st.bar_chart(chart_df)
+                    st.bar_chart(display_df.set_index("school_name")[[score_column]])
 
-                recommendation_export = filtered_starlink_df[
-                    [
-                        "recommendation_rank",
-                        "school_name",
-                        "school_id",
-                        "municipality",
-                        "barangay",
-                        "school_level",
-                        "total_enrollment",
-                        "starlink_score",
-                        "starlink_priority_band",
-                        "wired_isp_availability",
-                        "mobile_signal_strength",
-                        "mobile_data_reliance",
-                        "location_classification",
-                        "distance_from_municipal_proper_km",
-                        "site_accessibility",
-                        "electricity_status",
-                        "secured_installation_area",
-                        "academic_disruption",
-                        "recommendation_basis",
-                        "starlink_score_details",
-                        "recommendation_reason",
-                    ]
-                ].to_csv(index=False).encode("utf-8")
+                recommendation_export = filtered_df[export_columns_for(prioritization_mode)].to_csv(
+                    index=False
+                ).encode("utf-8")
                 st.download_button(
-                    "Download Starlink recommendation list",
+                    f"Download {prioritization_mode} recommendation list",
                     data=recommendation_export,
-                    file_name="starlink_priority_recommendations.csv",
+                    file_name=f"{technology_key}_priority_recommendations.csv",
                     mime="text/csv",
                 )
 
                 municipality_summary = (
-                    filtered_starlink_df.groupby("municipality", dropna=False)
+                    filtered_df.groupby("municipality", dropna=False)
                     .agg(
                         recommended_schools=("school_name", "count"),
                         total_learners=("total_enrollment_numeric", "sum"),
-                        avg_starlink_score=("starlink_score", "mean"),
+                        average_score=(score_column, "mean"),
                     )
                     .round(2)
                     .reset_index()
-                    .sort_values(["avg_starlink_score", "total_learners"], ascending=False)
+                    .sort_values(["average_score", "total_learners"], ascending=False)
                 )
 
-                st.markdown("### Municipality summary for Starlink")
+                st.markdown(f"### Municipality summary for {prioritization_mode}")
                 st.dataframe(municipality_summary, use_container_width=True, hide_index=True)
 
-            with st.expander("Schools not recommended for Starlink", expanded=False):
+            with st.expander(f"Schools not recommended for {prioritization_mode}", expanded=False):
                 if excluded_df.empty:
-                    st.write("All scored schools were recommended for Starlink.")
+                    st.write(f"All scored schools were recommended for {prioritization_mode}.")
                 else:
                     st.dataframe(
                         excluded_df[
